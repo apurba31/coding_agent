@@ -267,6 +267,7 @@ def add_automation_command(
 @automation_app.command("run-due")
 def run_due_automation_command(
     repo: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)] = Path("."),
+    db_path: Annotated[Path, typer.Option("--db-path")] = DEFAULT_DB_PATH,
     execute_jobs: Annotated[
         bool, typer.Option("--execute", help="Run ready prompts through the local agent.")
     ] = False,
@@ -289,6 +290,7 @@ def run_due_automation_command(
     runner = _make_local_agent(
         repo.resolve(),
         repo / ".mini-agent" / "automation-conversations",
+        db_path=db_path,
         allow_write=allow_write,
     )
     try:
@@ -351,6 +353,7 @@ def eval_command(
         bool, typer.Option("--run", help="Run each prompt through the configured agent.")
     ] = False,
     repo: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)] = Path("."),
+    db_path: Annotated[Path, typer.Option("--db-path")] = DEFAULT_DB_PATH,
 ) -> None:
     """Validate cases, score saved answers, or run the configured agent for evaluation."""
     try:
@@ -359,7 +362,11 @@ def eval_command(
             raise ValueError("Choose either --run or --answers, not both")
         if run_agent:
             load_dotenv()
-            runner = _make_local_agent(repo.resolve(), repo / ".mini-agent" / "eval-conversations")
+            runner = _make_local_agent(
+                repo.resolve(),
+                repo / ".mini-agent" / "eval-conversations",
+                db_path=db_path,
+            )
             try:
                 counter = iter(range(len(cases)))
                 results = run_eval_cases(
@@ -408,6 +415,7 @@ def replay_command(
         typer.Option("--rerun", help="Run saved user turns through the configured agent again."),
     ] = False,
     repo: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)] = Path("."),
+    db_path: Annotated[Path, typer.Option("--db-path")] = DEFAULT_DB_PATH,
 ) -> None:
     """Print a saved transcript or rerun its user turns against the configured agent."""
     try:
@@ -415,7 +423,9 @@ def replay_command(
         if rerun:
             load_dotenv()
             runner = _make_local_agent(
-                repo.resolve(), repo / ".mini-agent" / "replay-conversations"
+                repo.resolve(),
+                repo / ".mini-agent" / "replay-conversations",
+                db_path=db_path,
             )
             try:
                 counter = iter(range(len(messages)))
@@ -758,6 +768,7 @@ def create_coding_tools(
 def _make_local_agent(
     repo: Path,
     memory_path: Path,
+    db_path: Path = DEFAULT_DB_PATH,
     allow_write: bool = False,
 ) -> LangGraphAgent:
     """Build a local evaluation/automation runner with only explicitly allowed tools."""
@@ -765,7 +776,7 @@ def _make_local_agent(
     settings = _settings()
     llm_client = CachedLLMClient(create_llm_client(settings.llm_provider, settings.llm_model))
     embedder = _make_embedder()
-    db_client = _make_db_client(DEFAULT_DB_PATH, embedder.embedding_dimension)
+    db_client = _make_db_client(db_path, embedder.embedding_dimension)
     retriever = _make_searcher(repo, embedder, db_client)
     navigation = _make_navigation_index(repo)
     tools = create_coding_tools(repo, retriever, navigation, allow_write=allow_write)

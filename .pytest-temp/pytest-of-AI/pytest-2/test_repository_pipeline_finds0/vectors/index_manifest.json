@@ -1,9 +1,0 @@
-{
-  "file_hashes": {
-    "src/main/java/com/example/users/User.java": "5846252211ed54cda2f6988c360cca477e0376d2f4d37012fe8c6a0984de71d2",
-    "src/main/java/com/example/users/UserController.java": "f50bf3729701f9439d95ec5fab9da8774f0d13f8cb15bf39c9fe4882e40a8ad6",
-    "src/main/java/com/example/users/UserService.java": "4ae92b4e6dbf13b0a6836fca66dac92749623fc5d336f601b38df5330c6175af",
-    "src/test/java/com/example/users/UserServiceTest.java": "4a23cd8e9096bc0fe4600b075030cbec83e3937e5c680fcda00e508dee311813"
-  },
-  "repository_root": "D:\\coding_agent\\tests\\fixtures\\sample_repo"
-}
