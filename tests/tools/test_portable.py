@@ -1,8 +1,7 @@
 import pytest
 
 from coding_agent.planner import PlanRoute, SimplePlanner
-from coding_agent.tools import RepositoryToolbox
-from coding_agent.tools import host
+from coding_agent.tools import RepositoryToolbox, host
 
 
 @pytest.mark.parametrize(
