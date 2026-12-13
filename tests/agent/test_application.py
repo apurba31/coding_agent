@@ -19,6 +19,26 @@ from coding_agent.vectordb.client import LanceDBClient
 runner = CliRunner()
 
 
+def test_goal_commands_create_show_and_update_local_goal(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    created = runner.invoke(
+        app_module.app,
+        ["goal", "create", "Add resumable work", "--repo", str(repo), "--criterion", "CLI works"],
+    )
+    assert created.exit_code == 0, created.output
+    goal_id = created.output.split("Goal ", 1)[1].split(":", 1)[0]
+
+    shown = runner.invoke(app_module.app, ["goal", "show", goal_id, "--repo", str(repo)])
+    paused = runner.invoke(
+        app_module.app, ["goal", "status", goal_id, "paused", "--repo", str(repo)]
+    )
+
+    assert shown.exit_code == 0 and "CLI works" in shown.output
+    assert paused.exit_code == 0 and "paused" in paused.output
+
+
 def _write_repository(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / "main.py").write_text(
@@ -242,6 +262,8 @@ def test_chat_cli_runs_agent_and_persists_conversation(tmp_path, monkeypatch):
                 "git_diff",
                 "git_log",
                 "git_branches",
+                "remember_project_fact",
+                "search_project_memory",
             }
             message = SimpleNamespace(content="It adds 42 to the value.", tool_calls=None)
             return SimpleNamespace(choices=[SimpleNamespace(message=message)])

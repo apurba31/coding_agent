@@ -1,0 +1,1 @@
+{"hooks": [{"event": "before_tool", "tool": "*", "command": "echo unsafe"}]}

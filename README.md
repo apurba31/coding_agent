@@ -42,6 +42,14 @@ retrieval, planning, tool calls, conversation memory, and observability.
 - Groq and NVIDIA NIM language-model providers through compatible chat APIs.
 - Optional multi-agent research and answer synthesis.
 - Repository-local task skills loaded from `.agents/skills`, `.github/skills`, or `.claude/skills`.
+- Read-only local change review and managed Git worktrees for isolated task checkouts.
+- Opt-in repository-configured before/after tool lifecycle hooks.
+- Durable goal records with conversation resume and cross-task project notes.
+- Markdown-configured specialist profiles with tool allowlists.
+- Explicit review autofix using a Git-validated unified patch.
+- Local issue-to-worktree and pull-request draft workflow; no remote PR is created.
+- Loopback-only browser verification (optional Playwright dependency).
+- Local time and file-change jobs, plus deterministic JSONL eval scoring and transcript replay.
 - Optional Model Context Protocol (MCP) stdio servers.
 - Per-process timings, counters, token metrics, and retrieval/tool observations.
 - Command-line tools for indexing, searching, repository inspection, and chat.
@@ -180,6 +188,14 @@ list.
 | `mini-agent stats [REPO]` | Report file/language, chunk, vector, manifest, and current-process metric counts. |
 | `mini-agent search QUERY` | Run hybrid keyword and semantic search and display ranked chunks. |
 | `mini-agent review` | Review tracked working-tree changes against `HEAD` (or `--base`) without editing files. |
+| `mini-agent goal create/list/show/status` | Persist goals, criteria, progress, and resumable conversation links under `.mini-agent/`. |
+| `mini-agent worktree create/list/remove` | Create and manage isolated Git worktrees beside a repository. |
+| `mini-agent pr-draft ISSUE.md` | Create an issue worktree, resumable coding goal, and Markdown PR draft. |
+| `mini-agent agents` / `chat --agent NAME` | List or use a profile from `.agents/agents/NAME.md`. |
+| `mini-agent automation add/run-due` | Store and inspect local scheduled or file-change jobs. |
+| `mini-agent browser-check URL` | Capture local UI evidence from localhost with optional Playwright. |
+| `mini-agent eval CASES.jsonl` | Run agent evaluations with `--run`, or score saved answers using `--answers`. |
+| `mini-agent replay ID` | Print a transcript, or rerun user turns using `--rerun`. |
 | `mini-agent find-definition SYMBOL` | Find AST-indexed definitions by exact or qualified name. |
 | `mini-agent find-references SYMBOL` | Find whole-identifier occurrences in supported source files. |
 | `mini-agent search-symbols QUERY` | Search AST-indexed functions, methods, classes, and interfaces. |
@@ -212,7 +228,68 @@ mini-agent find-definition UserService.find_user --repo D:\path\to\repo
 mini-agent find-references find_user --repo D:\path\to\repo
 mini-agent search-symbols "user service" --repo D:\path\to\repo
 mini-agent review --repo D:\path\to\repo --base main
+mini-agent worktree create issue-123 --repo D:\path\to\repo
+mini-agent worktree list --repo D:\path\to\repo
+mini-agent goal create "Add reliable retry support" --repo D:\path\to\repo --criterion "Tests pass"
+mini-agent chat --repo D:\path\to\repo --goal-id GOAL_ID
+mini-agent review --repo D:\path\to\repo --fix
+mini-agent pr-draft .\issues\retry-support.md --repo D:\path\to\repo
+mini-agent automation add "Review the nightly build" --due-at 2026-12-20T09:00:00+05:30 --repo D:\path\to\repo
+mini-agent browser-check http://localhost:3000 --repo D:\path\to\repo
+mini-agent eval .\evals\cases.jsonl --answers .\evals\answers.jsonl
+mini-agent eval .\evals\cases.jsonl --run --repo D:\path\to\repo
+mini-agent replay CONVERSATION_ID --memory-path .mini-agent\conversations
+mini-agent replay CONVERSATION_ID --rerun --repo D:\path\to\repo
 ```
+
+### Goals, specialists, and local workflows
+
+Goals are saved under `.mini-agent/goals/`. A goal keeps its acceptance criteria,
+turn-by-turn progress, and conversation ID, so the same conversation can be
+resumed after closing the CLI:
+
+```powershell
+mini-agent goal create "Add retry support" --repo D:\path\to\repo --criterion "Tests pass"
+mini-agent goal list --repo D:\path\to\repo
+mini-agent chat --repo D:\path\to\repo --goal-id GOAL_ID --allow-write
+```
+
+Inside a goal chat, `/goal` shows saved progress, `/goal-pause` pauses it, and
+`/goal-complete` marks it complete. Specialists are Markdown files in
+`.agents/agents/`; optional frontmatter supports `description` and a comma
+separated `tools` allowlist, followed by the specialist instructions:
+
+```markdown
+---
+description: Reviews Python changes
+tools: read_file, git_diff, search_code
+---
+Look for concrete correctness problems and cite relevant files.
+```
+
+Use `mini-agent chat --repo PATH --agent reviewer` to select that profile.
+During chat, the agent can save and search repository notes with its project
+memory tools; these notes are stored in `.mini-agent/project_memory.json`.
+
+`mini-agent pr-draft ISSUE.md` creates a managed Git worktree, a resumable goal
+with any Markdown checklist items as acceptance criteria, and a local draft
+under `.mini-agent/pr-drafts/`. Continue in the worktree with the printed
+`mini-agent chat --goal-id ... --allow-write` command. The draft has TODOs for
+implementation summary and verification; no remote pull request is created.
+`mini-agent review --fix` explicitly asks the model for a unified patch and
+applies it only if `git apply --check` accepts it.
+
+`mini-agent automation add PROMPT --due-at ISO_TIMESTAMP` records a one-shot
+time job. Add `--on-change PATH` to trigger when a repository file changes.
+`mini-agent automation run-due` checks and prints ready jobs for an operator.
+Pass `--execute` to run them through the local agent; add `--allow-write` only
+when those jobs should edit files. There is no background scheduler. Eval case
+files are JSONL with at least a `prompt` field and optional `expected_contains`
+strings. `eval --run` executes cases with the configured agent, while the
+optional `--answers` JSONL file supplies one `prompt` and `answer` object per
+case for deterministic substring scoring. `mini-agent replay ID` prints a
+saved local transcript; `replay ID --rerun` re-executes its user turns and
+shows the new answers beside the saved replies.
 
 Search and chat use the vector index at `--db-path`; index the same repository
 to that path first. Definition, symbol, and reference navigation work directly
@@ -225,6 +302,7 @@ mini-agent chat --repo D:\path\to\repo
 mini-agent chat --repo D:\path\to\repo --allow-write
 mini-agent chat --repo D:\path\to\repo --allow-terminal
 mini-agent chat --repo D:\path\to\repo --allow-terminal --allow-write
+mini-agent chat --repo D:\path\to\repo --allow-hooks
 mini-agent chat --repo D:\path\to\repo --multi-agent
 mini-agent chat --repo D:\path\to\repo --provider nvidia --model your-model-id
 mini-agent chat --repo D:\path\to\repo --conversation-id <id>
@@ -237,6 +315,7 @@ mini-agent chat --repo D:\path\to\repo --conversation-id <id>
 - `--allow-write` enables `write_file`; it is off by default.
 - `--allow-terminal` enables `run_terminal`, `run_powershell`, and
   `run_tests`; all are off by default.
+- `--allow-hooks` enables commands configured in `.mini-agent/hooks.json`.
 - `--multi-agent` uses a researcher stage and a separate synthesis stage. It
   may make multiple sequential or parallel model requests.
 - `--provider` accepts `groq` or `nvidia`; `--model` overrides the configured
@@ -323,6 +402,16 @@ python -m pip install -e ".[mcp]"
 MCP server processes and their tools are external to this project's built-in
 repository tools; configure only servers you trust. Their descriptions and
 results are treated as untrusted content by the agent.
+
+Install browser support separately with `python -m pip install -e ".[browser]"`
+and install Playwright's Chromium browser. Browser navigation and subrequests
+are restricted to localhost/loopback URLs.
+
+Local automation records due work and prints it from `automation run-due`; it
+does not install a background service or execute prompts without an operator.
+Issue-to-PR drafts are Markdown files under `.mini-agent/pr-drafts/`; the
+workflow does not contact GitHub. Review autofix is opt-in with `review --fix`
+and applies only a patch accepted by `git apply --check`.
 
 ## Safety notes
 
@@ -469,6 +558,7 @@ paths for a particular command without changing these settings.
 
 See [Repository skills](docs/skills.md) for the `SKILL.md` format and supported
 locations.
+See [Tool lifecycle hooks](docs/hooks.md) for hook configuration and behavior.
 
 ## Limitations
 

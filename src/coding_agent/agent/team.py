@@ -81,10 +81,11 @@ class MultiAgentCoordinator:
         goal: str,
         conversation_id: str | None = None,
         on_token: Callable[[str], None] | None = None,
+        additional_context: str | None = None,
     ) -> MultiAgentResult:
         """Split compound goals, research them concurrently, and synthesize results."""
         tasks = self._decompose_goal(goal)
-        research_states = self._research(tasks, goal)
+        research_states = self._research(tasks, goal, additional_context)
         primary_research = research_states[0]
         if any(state["status"] != "SUCCESS" for state in research_states):
             return MultiAgentResult(
@@ -98,7 +99,14 @@ class MultiAgentCoordinator:
             f"Research subtask: {task}\nFindings: {self._last_assistant_response(state)}"
             for task, state in zip(tasks, research_states, strict=True)
         )
-        synthesis_context = "Researcher findings (evidence gathered for this request):\n" + findings
+        synthesis_context = "\n\n".join(
+            part
+            for part in (
+                additional_context,
+                "Researcher findings (evidence gathered for this request):\n" + findings,
+            )
+            if part
+        )
         if on_token is None:
             synthesis_state = self.synthesizer.execute(
                 goal,
@@ -149,23 +157,39 @@ class MultiAgentCoordinator:
                 seen.add(key)
         return unique_parts or [goal]
 
-    def _research(self, tasks: list[str], goal: str) -> list[AgentState]:
+    def _research(
+        self,
+        tasks: list[str],
+        goal: str,
+        additional_context: str | None = None,
+    ) -> list[AgentState]:
         """Run one isolated researcher per subtask when a factory is available."""
         if len(tasks) == 1 or self.researcher_factory is None:
-            return [self._research_task(goal, task, use_factory=False) for task in tasks]
+            return [
+                self._research_task(
+                    goal, task, use_factory=False, additional_context=additional_context
+                )
+                for task in tasks
+            ]
 
         worker_count = min(self.max_parallel_researchers, len(tasks))
         results: dict[int, AgentState] = {}
         with ThreadPoolExecutor(max_workers=worker_count) as pool:
             futures = {
-                pool.submit(self._research_task, goal, task, True): index
+                pool.submit(self._research_task, goal, task, True, additional_context): index
                 for index, task in enumerate(tasks)
             }
             for future in as_completed(futures):
                 results[futures[future]] = future.result()
         return [results[index] for index in range(len(tasks))]
 
-    def _research_task(self, goal: str, task: str, use_factory: bool) -> AgentState:
+    def _research_task(
+        self,
+        goal: str,
+        task: str,
+        use_factory: bool,
+        additional_context: str | None = None,
+    ) -> AgentState:
         if use_factory:
             if self.researcher_factory is None:
                 raise RuntimeError("Parallel research requires a researcher factory")
@@ -173,9 +197,12 @@ class MultiAgentCoordinator:
         else:
             runner = self.researcher
         try:
+            context_parts = [additional_context]
+            if task != goal:
+                context_parts.append(f"Assigned research subtask: {task}")
             return runner.execute(
                 goal,
-                additional_context=(f"Assigned research subtask: {task}" if task != goal else None),
+                additional_context="\n\n".join(part for part in context_parts if part) or None,
             )
         finally:
             if runner is not self.researcher:

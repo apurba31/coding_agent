@@ -7,16 +7,22 @@ from typing import Any
 
 from coding_agent.observability import MetricsCollector, get_metrics_collector
 
+from .hooks import ToolHookRunner
 from .models import ToolCall, ToolDefinition, ToolParameter, ToolResult
 
 
 class ToolRegistry:
     """Manages registered tools and their definitions."""
 
-    def __init__(self, metrics: MetricsCollector | None = None):
+    def __init__(
+        self,
+        metrics: MetricsCollector | None = None,
+        hooks: ToolHookRunner | None = None,
+    ):
         self._tools: dict[str, Callable[..., Any]] = {}
         self._definitions: dict[str, ToolDefinition] = {}
         self.metrics = metrics or get_metrics_collector()
+        self.hooks = hooks
 
     def register(
         self,
@@ -60,6 +66,15 @@ class ToolRegistry:
         """Check if tool is registered."""
         return name in self._tools
 
+    def restrict_to(self, allowed_names: set[str]) -> None:
+        """Limit the model-visible and callable tools for one specialist session."""
+        self._tools = {name: tool for name, tool in self._tools.items() if name in allowed_names}
+        self._definitions = {
+            name: definition
+            for name, definition in self._definitions.items()
+            if name in allowed_names
+        }
+
     def call(self, tool_call: ToolCall) -> ToolResult:
         """Execute a tool call.
 
@@ -81,6 +96,23 @@ class ToolRegistry:
         tool_func = self._tools[tool_call.tool_name]
         start_time = time.time()
 
+        if self.hooks:
+            try:
+                denial = self.hooks.before_tool(tool_call)
+            except Exception as error:
+                denial = f"Pre-tool hook blocked execution after an internal error: {error}"
+            if denial:
+                self.metrics.increment("tool.calls")
+                self.metrics.increment("tool.failures")
+                return ToolResult(
+                    tool_name=tool_call.tool_name,
+                    success=False,
+                    result=None,
+                    error=f"{denial}. The tool was not executed.",
+                    execution_time_ms=(time.time() - start_time) * 1000,
+                    call_id=tool_call.call_id,
+                )
+
         try:
             with self.metrics.measure("tool.execution"):
                 result = tool_func(**tool_call.arguments)
@@ -88,7 +120,7 @@ class ToolRegistry:
             self.metrics.increment("tool.calls")
             self.metrics.observe("tool.execution_ms", execution_time)
 
-            return ToolResult(
+            outcome = ToolResult(
                 tool_name=tool_call.tool_name,
                 success=True,
                 result=result,
@@ -102,7 +134,7 @@ class ToolRegistry:
             self.metrics.observe("tool.execution_ms", execution_time)
             error_msg = f"{type(e).__name__}: {str(e)}\n{traceback.format_exc()}"
 
-            return ToolResult(
+            outcome = ToolResult(
                 tool_name=tool_call.tool_name,
                 success=False,
                 result=None,
@@ -110,6 +142,14 @@ class ToolRegistry:
                 execution_time_ms=execution_time,
                 call_id=tool_call.call_id,
             )
+
+        if self.hooks:
+            for warning in self.hooks.after_tool(tool_call, outcome):
+                if outcome.success:
+                    outcome.result = f"{outcome.result}\nHook warning: {warning}"
+                else:
+                    outcome.error = f"{outcome.error or 'Tool failed.'}\nHook warning: {warning}"
+        return outcome
 
 
 class ToolExecutor:

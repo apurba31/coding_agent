@@ -1,0 +1,14 @@
+[
+  {
+    "note_id": "23c68bdb652e",
+    "category": "context",
+    "content": "Repository uses Python",
+    "created_at": "2026-12-13T15:55:04.681237Z"
+  },
+  {
+    "note_id": "be70814cb416",
+    "category": "context",
+    "content": "Tests run with pytest",
+    "created_at": "2026-12-13T15:55:04.682004Z"
+  }
+]

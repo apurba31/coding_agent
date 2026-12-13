@@ -7,6 +7,8 @@ invoking `git` as a free-form shell command.
 
 from __future__ import annotations
 
+import re
+import uuid
 from pathlib import Path
 
 from git import InvalidGitRepositoryError, Repo
@@ -97,3 +99,60 @@ class GitToolbox:
         changed.update(item.a_path for item in repo.index.diff("HEAD") if item.a_path)
         changed.update(repo.untracked_files)
         return sorted(path for path in changed if path)
+
+    def worktree_root(self) -> Path:
+        """Return the sibling directory reserved for Mini Agent worktrees."""
+        return self.root.parent / f"{self.root.name}.mini-agent-worktrees"
+
+    @staticmethod
+    def _worktree_name(name: str) -> str:
+        if "/" in name or "\\" in name:
+            raise ValueError("Worktree name must not contain path separators")
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name.strip()).strip(".-_")
+        if not slug or slug in {".", ".."} or len(slug) > 64:
+            raise ValueError("Worktree name must contain 1-64 letters, digits, dots, or dashes")
+        return slug
+
+    def _managed_worktree_path(self, slug: str) -> Path:
+        managed_root = self.worktree_root()
+        if managed_root.is_symlink():
+            raise ValueError(f"Managed worktree root cannot be a symlink: {managed_root}")
+        resolved_root = managed_root.resolve()
+        if resolved_root.parent != self.root.parent.resolve():
+            raise ValueError("Managed worktree root must remain beside the repository")
+        return resolved_root / slug
+
+    def create_worktree(self, name: str, base: str = "HEAD") -> tuple[Path, str]:
+        """Create an isolated branch checkout outside the main working tree."""
+        repo = self._repo()
+        slug = self._worktree_name(name)
+        destination = self._managed_worktree_path(slug)
+        if destination.exists():
+            raise FileExistsError(f"Worktree path already exists: {destination}")
+        base_commit = repo.commit(base)
+        branch = f"mini-agent/{slug}-{uuid.uuid4().hex[:8]}"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            repo.git.worktree("add", "-b", branch, str(destination), base_commit.hexsha)
+        except GitError as error:
+            raise RuntimeError(f"Unable to create worktree: {error}") from error
+        return destination, branch
+
+    def list_worktrees(self) -> str:
+        """Return Git's worktree inventory in a readable form."""
+        try:
+            return self._repo().git.worktree("list")
+        except GitError as error:
+            raise RuntimeError(f"Unable to list worktrees: {error}") from error
+
+    def remove_worktree(self, name: str) -> Path:
+        """Remove one managed worktree; Git refuses dirty worktrees by default."""
+        slug = self._worktree_name(name)
+        destination = self._managed_worktree_path(slug)
+        if not destination.exists():
+            raise FileNotFoundError(f"Managed worktree not found: {destination}")
+        try:
+            self._repo().git.worktree("remove", str(destination))
+        except GitError as error:
+            raise RuntimeError(f"Unable to remove worktree: {error}") from error
+        return destination

@@ -51,6 +51,13 @@ def test_simple_planner_enables_tools_for_git_history_requests():
     assert plan.allow_tools
 
 
+def test_simple_planner_routes_persistent_project_memory_to_tools():
+    plan = SimplePlanner().plan("Remember this project uses pytest")
+
+    assert plan.route == PlanRoute.TOOL
+    assert plan.allow_tools
+
+
 def _response(content=None, tool_calls=None):
     message = SimpleNamespace(content=content, tool_calls=tool_calls)
     return SimpleNamespace(choices=[SimpleNamespace(message=message)])

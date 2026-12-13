@@ -1,0 +1,33 @@
+{
+  "conversation_id": "c7e773e1-8e4a-4bf9-b7b2-6e61d9a5cdc7",
+  "title": null,
+  "messages": [
+    {
+      "role": "user",
+      "content": "Find the definition of meaningful_function",
+      "timestamp": "2026-12-13T21:25:02.845767",
+      "metadata": {},
+      "tool_calls": null,
+      "tool_results": null
+    },
+    {
+      "role": "assistant",
+      "content": "It adds 42 to the value.",
+      "timestamp": "2026-12-13T21:25:02.846568",
+      "metadata": {},
+      "tool_calls": null,
+      "tool_results": null
+    }
+  ],
+  "created_at": "2026-12-13T21:25:02.810354",
+  "updated_at": "2026-12-13T21:25:02.846570",
+  "metadata": {},
+  "stats": {
+    "total_messages": 2,
+    "total_user_turns": 1,
+    "total_assistant_turns": 1,
+    "total_tool_calls": 0,
+    "avg_message_length": 33.0,
+    "conversation_duration_seconds": 0.000801
+  }
+}

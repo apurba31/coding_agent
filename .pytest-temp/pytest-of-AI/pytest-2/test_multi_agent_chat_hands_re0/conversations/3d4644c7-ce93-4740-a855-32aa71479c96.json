@@ -1,0 +1,33 @@
+{
+  "conversation_id": "3d4644c7-ce93-4740-a855-32aa71479c96",
+  "title": null,
+  "messages": [
+    {
+      "role": "user",
+      "content": "Explain the function",
+      "timestamp": "2026-12-13T21:25:02.986054",
+      "metadata": {},
+      "tool_calls": null,
+      "tool_results": null
+    },
+    {
+      "role": "assistant",
+      "content": "It adds 42 to the input value.",
+      "timestamp": "2026-12-13T21:25:02.986802",
+      "metadata": {},
+      "tool_calls": null,
+      "tool_results": null
+    }
+  ],
+  "created_at": "2026-12-13T21:25:02.954081",
+  "updated_at": "2026-12-13T21:25:02.986804",
+  "metadata": {},
+  "stats": {
+    "total_messages": 2,
+    "total_user_turns": 1,
+    "total_assistant_turns": 1,
+    "total_tool_calls": 0,
+    "avg_message_length": 25.0,
+    "conversation_duration_seconds": 0.000748
+  }
+}
