@@ -1,8 +1,8 @@
 """Read-only Git inspection via GitPython (no shelling out).
 
 Git is optional: ordinary directory scanning does not require a repository.
-These tools exist so the agent can inspect status/diff without `git` on PATH
-being invoked as a free-form shell command.
+These tools provide repository history and working-tree information without
+invoking `git` as a free-form shell command.
 """
 
 from __future__ import annotations
@@ -12,9 +12,25 @@ from pathlib import Path
 from git import InvalidGitRepositoryError, Repo
 from git.exc import GitError
 
+_SECRET_DIFF_PATHS = (
+    ":(exclude,glob)**/.env",
+    ":(exclude,glob)**/.env.*",
+    ":(exclude,glob)**/credentials.json",
+    ":(exclude,glob)**/secrets.json",
+    ":(exclude,glob)**/id_rsa",
+    ":(exclude,glob)**/id_dsa",
+    ":(exclude,glob)**/id_ecdsa",
+    ":(exclude,glob)**/id_ed25519",
+    ":(exclude,glob)**/*.pem",
+    ":(exclude,glob)**/*.key",
+    ":(exclude,glob)**/*.p12",
+    ":(exclude,glob)**/*.pfx",
+    ":(exclude,glob)**/*.keystore",
+)
+
 
 class GitToolbox:
-    """Expose `git status` and `git diff` constrained to a working tree."""
+    """Expose read-only Git operations constrained to a working tree."""
 
     def __init__(self, repo_root: str | Path) -> None:
         self.root = Path(repo_root).resolve()
@@ -38,16 +54,41 @@ class GitToolbox:
         except GitError as error:
             raise RuntimeError(f"git status failed: {error}") from error
 
-    def diff(self) -> str:
-        """Return unstaged + staged diff text (empty string when clean)."""
+    def diff(self, base: str | None = None) -> str:
+        """Return working changes, optionally compared with a commit or branch."""
         try:
             repo = self._repo()
-            unstaged = repo.git.diff()
-            staged = repo.git.diff("--cached")
+            if base is not None:
+                base_commit = repo.commit(base)
+                return repo.git.diff(base_commit.hexsha, "--", ".", *_SECRET_DIFF_PATHS)
+            unstaged = repo.git.diff("--", ".", *_SECRET_DIFF_PATHS)
+            staged = repo.git.diff("--cached", "--", ".", *_SECRET_DIFF_PATHS)
             parts = [part for part in (unstaged, staged) if part]
             return "\n\n".join(parts)
         except GitError as error:
             raise RuntimeError(f"git diff failed: {error}") from error
+
+    def log(self, max_count: int = 10) -> str:
+        """Return a bounded list of recent commit summaries."""
+        if not 1 <= max_count <= 50:
+            raise ValueError("max_count must be between 1 and 50")
+        try:
+            commits = self._repo().iter_commits(max_count=max_count)
+            return "\n".join(f"{commit.hexsha[:8]} {commit.summary}" for commit in commits)
+        except GitError as error:
+            raise RuntimeError(f"git log failed: {error}") from error
+
+    def branches(self) -> str:
+        """Return local branch names and mark the current branch."""
+        repo = self._repo()
+        try:
+            active_branch = repo.active_branch.name
+        except TypeError:
+            active_branch = None
+        return "\n".join(
+            f"{'* ' if branch.name == active_branch else '  '}{branch.name}"
+            for branch in sorted(repo.branches, key=lambda branch: branch.name.casefold())
+        )
 
     def changed_files(self) -> list[str]:
         """Working-tree paths that differ from HEAD, plus untracked files."""

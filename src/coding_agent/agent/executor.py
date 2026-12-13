@@ -11,6 +11,7 @@ from coding_agent.memory.store import ConversationManager
 from coding_agent.observability import MetricsCollector, get_metrics_collector
 from coding_agent.planner import Planner
 from coding_agent.planner.models import TaskPlan
+from coding_agent.skills import SkillLibrary
 from coding_agent.tools.models import ToolCall
 from coding_agent.tools.registry import ToolExecutor, ToolRegistry
 
@@ -35,6 +36,7 @@ class AgentExecutor:
         history_limit: int = 10,
         planner: Planner | None = None,
         metrics: MetricsCollector | None = None,
+        skills: SkillLibrary | None = None,
     ):
         """Initialize the agent executor.
 
@@ -55,6 +57,7 @@ class AgentExecutor:
         self.history_limit = history_limit
         self.planner = planner
         self.metrics = metrics or get_metrics_collector()
+        self.skills = skills
 
     def _get_conversation(self, conversation_id: str | None) -> Conversation | None:
         """Find or create the conversation used for this execution."""
@@ -133,7 +136,12 @@ class AgentExecutor:
             if retrieve_context and (plan is None or plan.needs_repository_context)
             else None
         )
-        context_parts = [part for part in (retrieved_context, additional_context) if part]
+        skill_context = (
+            self.skills.context_for(f"{goal}\n{additional_context or ''}") if self.skills else None
+        )
+        context_parts = [
+            part for part in (retrieved_context, additional_context, skill_context) if part
+        ]
         context = "\n\n".join(context_parts) or None
 
         with self.metrics.measure("prompt.build"):
@@ -147,6 +155,7 @@ class AgentExecutor:
             "max_steps": self.max_steps,
             "status": "RUNNING",
             "plan": plan,
+            "write_failures": {},
         }
 
         tools_allowed = (
@@ -269,11 +278,16 @@ class AgentExecutor:
                 )
                 if result.success:
                     tool_output = str(result.result)
+                    if tool_name == "write_file":
+                        state.get("write_failures", {}).pop(str(arguments.get("path", "")), None)
                     logger.info(
                         "Tool Result (%0.2fms): %s", result.execution_time_ms, result.result
                     )
                 else:
                     tool_output = f"Error: {result.error}"
+                    if tool_name == "write_file":
+                        failures = state.setdefault("write_failures", {})
+                        failures[str(arguments.get("path", ""))] = str(result.error)
                     logger.warning(
                         "Tool Error (%0.2fms): %s", result.execution_time_ms, result.error
                     )
@@ -305,6 +319,17 @@ class AgentExecutor:
     def finalize(self, state: AgentState, conversation_id: str | None = None) -> AgentState:
         """Persist the conversation after the agent reaches a terminal state."""
         conversation = self._get_conversation(conversation_id)
+        write_failures = state.get("write_failures", {})
+        if state["status"] == "SUCCESS" and write_failures:
+            failed_paths = ", ".join(sorted(write_failures))
+            correction = (
+                f"I could not write {failed_paths}. The write tool returned an error, "
+                "so those file changes were not made."
+            )
+            state["messages"].append({"role": "assistant", "content": correction})
+            state["status"] = "FAILED"
+            if conversation:
+                conversation.add_message(MessageRole.ASSISTANT, correction)
         if conversation and self.conversation_manager:
             self.conversation_manager.store.save_conversation(conversation.conversation_id)
         logger.info("Agent loop finished with status: %s", state["status"])

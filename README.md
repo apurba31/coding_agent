@@ -41,6 +41,7 @@ retrieval, planning, tool calls, conversation memory, and observability.
   retrieval, or explicitly permitted tools.
 - Groq and NVIDIA NIM language-model providers through compatible chat APIs.
 - Optional multi-agent research and answer synthesis.
+- Repository-local task skills loaded from `.agents/skills`, `.github/skills`, or `.claude/skills`.
 - Optional Model Context Protocol (MCP) stdio servers.
 - Per-process timings, counters, token metrics, and retrieval/tool observations.
 - Command-line tools for indexing, searching, repository inspection, and chat.
@@ -178,6 +179,7 @@ list.
 | `mini-agent inspect [REPO]` | List repository files and show index-manifest status. |
 | `mini-agent stats [REPO]` | Report file/language, chunk, vector, manifest, and current-process metric counts. |
 | `mini-agent search QUERY` | Run hybrid keyword and semantic search and display ranked chunks. |
+| `mini-agent review` | Review tracked working-tree changes against `HEAD` (or `--base`) without editing files. |
 | `mini-agent find-definition SYMBOL` | Find AST-indexed definitions by exact or qualified name. |
 | `mini-agent find-references SYMBOL` | Find whole-identifier occurrences in supported source files. |
 | `mini-agent search-symbols QUERY` | Search AST-indexed functions, methods, classes, and interfaces. |
@@ -209,6 +211,7 @@ mini-agent search "user lookup by id" --repo D:\path\to\repo
 mini-agent find-definition UserService.find_user --repo D:\path\to\repo
 mini-agent find-references find_user --repo D:\path\to\repo
 mini-agent search-symbols "user service" --repo D:\path\to\repo
+mini-agent review --repo D:\path\to\repo --base main
 ```
 
 Search and chat use the vector index at `--db-path`; index the same repository
@@ -221,6 +224,7 @@ from source parsing and do not load the embedding model.
 mini-agent chat --repo D:\path\to\repo
 mini-agent chat --repo D:\path\to\repo --allow-write
 mini-agent chat --repo D:\path\to\repo --allow-terminal
+mini-agent chat --repo D:\path\to\repo --allow-terminal --allow-write
 mini-agent chat --repo D:\path\to\repo --multi-agent
 mini-agent chat --repo D:\path\to\repo --provider nvidia --model your-model-id
 mini-agent chat --repo D:\path\to\repo --conversation-id <id>
@@ -231,8 +235,8 @@ mini-agent chat --repo D:\path\to\repo --conversation-id <id>
 - `--memory-path` selects where conversation history is stored.
 - `--conversation-id` resumes a saved conversation.
 - `--allow-write` enables `write_file`; it is off by default.
-- `--allow-terminal` enables `run_terminal` and `run_tests`; both are off by
-  default.
+- `--allow-terminal` enables `run_terminal`, `run_powershell`, and
+  `run_tests`; all are off by default.
 - `--multi-agent` uses a researcher stage and a separate synthesis stage. It
   may make multiple sequential or parallel model requests.
 - `--provider` accepts `groq` or `nvidia`; `--model` overrides the configured
@@ -249,6 +253,10 @@ terminal access.
 | Tool | Enabled by | What it does |
 | --- | --- | --- |
 | `read_file` | Default | Reads a UTF-8 repository file. Secret paths and paths outside the selected repository are rejected. |
+| `system_info` | Default | Shows OS, architecture, Python version and host command shell. |
+| `check_commands` | Default | Checks up to 20 space-separated executable names without running them. |
+| `find_files` | Default | Finds files recursively by case-sensitive filename glob, up to 200 matches. |
+| `read_lines` | Default | Reads an inclusive range of up to 200 numbered lines, starting at line 1 or later. |
 | `list_directory` | Default | Lists entries in a repository directory and omits secret files. |
 | `search_code` | Default | Searches indexed code using hybrid keyword and semantic retrieval. |
 | `find_definition` | Default | Finds a definition by symbol or qualified name using the AST navigation index. |
@@ -256,8 +264,12 @@ terminal access.
 | `search_symbols` | Default | Searches AST-indexed functions, methods, classes, and interfaces. |
 | `git_status` | Default | Reads Git working-tree status through GitPython. |
 | `git_diff` | Default | Reads staged and unstaged diffs; it does not change the working tree. |
+| `git_log` | Default | Shows up to 50 recent commit summaries (10 by default). |
+| `git_branches` | Default | Lists local branches and marks the current branch. |
+| Repository skills | Matching task | Loads up to three matching `SKILL.md` workflows and prints their names before the answer. |
 | `write_file` | `--allow-write` | Writes complete UTF-8 content to a path inside the selected repository. Secret files are blocked. |
-| `run_terminal` | `--allow-terminal` | Runs a shell command from the selected repository root with a timeout, output cap, and denylist for known unsafe command patterns. |
+| `run_terminal` | `--allow-terminal` | Runs one command using the operating system's default shell (`cmd` on Windows, the default shell on macOS/Linux), from the selected repository root. |
+| `run_powershell` | `--allow-terminal` | Runs one command with PowerShell 7 (`pwsh`) on Windows, macOS, or Linux. Windows PowerShell is used as a fallback on Windows. |
 | `run_tests` | `--allow-terminal` | Runs pytest for a selected repository-relative test file or directory; defaults to `tests`. |
 | `mcp_<server>_<tool>` | MCP server configured | Makes a tool advertised by a configured MCP stdio server available to the chat agent. |
 
@@ -268,6 +280,24 @@ edit a project, set `--repo` to that project and explicitly pass
 ```powershell
 mini-agent chat --repo D:\my-project --allow-write
 ```
+
+For terminal access, explicitly opt in when starting chat:
+
+```powershell
+mini-agent chat --repo D:\my-project --allow-terminal
+```
+
+The host-shell tool runs commands for the current operating system. For example,
+it can invoke `git status --short` or `python -m pytest tests -q`. The PowerShell
+tool runs a PowerShell command such as `Get-Location`; PowerShell 7 (`pwsh`) is
+available across Windows, macOS, and Linux when installed. Both tools execute
+from the selected repository root and share command-pattern checks, timeouts,
+and output limits. Command chaining, pipes, redirects, and environment
+expansion are rejected.
+
+The agent's dedicated Git tools are read-only: they report status, diffs,
+recent commit summaries, and local branches. They do not stage, commit, reset,
+push, or otherwise change Git state.
 
 The agent receives only the tools enabled for that session. Tool results are
 logged; the application should not claim a file was changed unless
@@ -302,9 +332,10 @@ results are treated as untrusted content by the agent.
   and blocks common credential file names and key/certificate suffixes.
 - Repository scanning also skips common generated directories, binary files,
   secret files, and basic `.gitignore` matches.
-- The terminal tool has timeout/output limits and a denylist, but it is **not
-  an operating-system sandbox**. Do not give it access to an untrusted
-  repository or rely on it as a security boundary.
+- Terminal tools have timeout/output limits and reject common shell
+  metacharacters and destructive-command patterns, but they are **not an
+  operating-system sandbox**. Commands can still have side effects. Do not give
+  them access to an untrusted repository or rely on them as a security boundary.
 - MCP servers run as local processes and have their own permissions. The
   repository path restrictions of built-in file tools do not sandbox MCP
   servers.
@@ -378,6 +409,7 @@ src/coding_agent/
 ├── scanner/        # Repository walking and ignore handling
 ├── search/         # BM25, semantic, and hybrid retrieval
 ├── security/       # Repository path, secret, and command policies
+├── skills/         # Repository-local task workflow discovery and selection
 ├── tools/          # Filesystem, Git, terminal, MCP, registry and schemas
 ├── utils/          # Shared helpers
 └── vectordb/       # LanceDB client and chunk schema
@@ -434,6 +466,9 @@ and `.env`. Chat also reads provider-specific API-key variables.
 
 Chat flags such as `--repo`, `--db-path`, and `--memory-path` let a user select
 paths for a particular command without changing these settings.
+
+See [Repository skills](docs/skills.md) for the `SKILL.md` format and supported
+locations.
 
 ## Limitations
 

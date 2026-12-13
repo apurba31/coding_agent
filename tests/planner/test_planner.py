@@ -44,6 +44,13 @@ def test_simple_planner_enables_tools_for_file_edit_requests():
     assert plan.allow_tools
 
 
+def test_simple_planner_enables_tools_for_git_history_requests():
+    plan = SimplePlanner().plan("Show the recent git commit history")
+
+    assert plan.route == PlanRoute.TOOL
+    assert plan.allow_tools
+
+
 def _response(content=None, tool_calls=None):
     message = SimpleNamespace(content=content, tool_calls=tool_calls)
     return SimpleNamespace(choices=[SimpleNamespace(message=message)])

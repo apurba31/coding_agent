@@ -1,8 +1,11 @@
 """Tests for the tool subsystem phase."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from coding_agent.tools.filesystem import RepositoryToolbox
+from coding_agent.tools.git import GitToolbox
 from coding_agent.tools.terminal import TerminalTool
 
 
@@ -69,3 +72,77 @@ def test_terminal_tool_blocks_dangerous_shell_metacharacters(tmp_path):
     blocked = tool.run("echo hello; rm -rf /")
     assert blocked["success"] is False
     assert "unsafe" in blocked["error"].lower()
+
+
+def test_terminal_tool_runs_power_shell_without_shell_interpolation(tmp_path, monkeypatch):
+    import coding_agent.tools.terminal as terminal_module
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout="hello\n", stderr="")
+
+    monkeypatch.setattr(terminal_module, "which", lambda name: "C:\\Tools\\pwsh.exe")
+    monkeypatch.setattr(terminal_module.subprocess, "run", fake_run)
+
+    result = TerminalTool(cwd=tmp_path).run_powershell("Write-Output hello")
+
+    assert result["success"] is True
+    assert result["stdout"] == "hello\n"
+    assert calls == [
+        (
+            [
+                "C:\\Tools\\pwsh.exe",
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Write-Output hello",
+            ],
+            {
+                "shell": False,
+                "cwd": str(tmp_path.resolve()),
+                "capture_output": True,
+                "text": True,
+                "check": False,
+                "timeout": 15.0,
+            },
+        )
+    ]
+
+
+def test_terminal_tool_reports_missing_powershell(tmp_path, monkeypatch):
+    import coding_agent.tools.terminal as terminal_module
+
+    monkeypatch.setattr(terminal_module, "which", lambda name: None)
+    result = TerminalTool(cwd=tmp_path).run_powershell("Get-Location")
+
+    assert not result["success"]
+    assert "PowerShell was not found" in result["error"]
+
+
+def test_git_toolbox_reports_recent_commits_and_branches(tmp_path):
+    from git import Repo
+
+    repo = Repo.init(tmp_path)
+    repo.config_writer().set_value("user", "name", "Test User").release()
+    repo.config_writer().set_value("user", "email", "test@example.com").release()
+    source = tmp_path / "README.md"
+    source.write_text("first\n", encoding="utf-8")
+    repo.index.add(["README.md"])
+    first_commit = repo.index.commit("Initial fixture commit")
+    repo.create_head("feature/docs")
+
+    toolbox = GitToolbox(tmp_path)
+
+    assert toolbox.log(max_count=1) == f"{first_commit.hexsha[:8]} Initial fixture commit"
+    assert toolbox.branches().splitlines() == [
+        f"  {branch.name}" if branch.name != repo.active_branch.name else f"* {branch.name}"
+        for branch in sorted(repo.branches, key=lambda branch: branch.name.casefold())
+    ]
+
+
+def test_git_toolbox_bounds_log_results(tmp_path):
+    with pytest.raises(ValueError, match="between 1 and 50"):
+        GitToolbox(tmp_path).log(max_count=0)

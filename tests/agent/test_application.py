@@ -233,9 +233,15 @@ def test_chat_cli_runs_agent_and_persists_conversation(tmp_path, monkeypatch):
                 "find_definition",
                 "find_references",
                 "search_symbols",
+                "system_info",
+                "check_commands",
+                "find_files",
+                "read_lines",
                 "list_directory",
                 "git_status",
                 "git_diff",
+                "git_log",
+                "git_branches",
             }
             message = SimpleNamespace(content="It adds 42 to the value.", tool_calls=None)
             return SimpleNamespace(choices=[SimpleNamespace(message=message)])

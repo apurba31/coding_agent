@@ -14,6 +14,8 @@ _REPOSITORY_TERMS = {
     "definition",
     "function",
     "functions",
+    "git",
+    "history",
     "implementation",
     "implement",
     "method",
@@ -29,6 +31,12 @@ _REPOSITORY_TERMS = {
     "symbols",
     "test",
     "tests",
+    "branch",
+    "branches",
+    "commit",
+    "commits",
+    "diff",
+    "status",
 }
 _TOOL_INTENTS = {
     "add",
@@ -46,6 +54,14 @@ _TOOL_INTENTS = {
     "search",
     "show",
     "inspect",
+    "history",
+    "list",
+    "log",
+    "branch",
+    "branches",
+    "commit",
+    "diff",
+    "status",
     "update",
     "write",
 }
@@ -76,6 +92,15 @@ class SimplePlanner(Planner):
     def plan(self, goal: str) -> TaskPlan:
         normalized = goal.casefold()
         words = set(re.findall(r"[a-z0-9_]+", normalized))
+        host_terms = {"os", "platform", "environment", "architecture", "shell", "commands"}
+        host_lookup = bool(words & host_terms) or "operating system" in normalized
+        command_lookup = "installed" in words or {"on", "path"} <= words
+        if (
+            (host_lookup and words & {"show", "check", "inspect", "list", "what", "which"})
+            or (command_lookup and words & {"is", "are", "check", "which", "list"})
+            or words & {"system_info", "check_commands", "find_files", "read_lines"}
+        ):
+            return TaskPlan(PlanRoute.TOOL, "Explicit host or built-in tool lookup.")
         has_path = bool(re.search(r"(?:[\w.-]+[/\\])+[\w.-]+|\.[a-z]{1,5}\b", normalized))
         has_identifier = bool(_CODE_IDENTIFIER.search(goal))
         needs_context = bool(words & _REPOSITORY_TERMS) or has_path or has_identifier

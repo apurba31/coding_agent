@@ -31,14 +31,17 @@ from coding_agent.navigation import NavigationIndex
 from coding_agent.observability import get_metrics_collector
 from coding_agent.planner import SimplePlanner
 from coding_agent.reranker import ScoreFusionReranker
+from coding_agent.review import review_diff
 from coding_agent.scanner.ignore import IGNORE_DIRECTORIES
 from coding_agent.scanner.scanner import RepositoryScanner
 from coding_agent.search.hybrid import HybridSearcher
 from coding_agent.search.keyword import BM25Searcher
 from coding_agent.search.semantic import SemanticSearcher
 from coding_agent.security import SecurityPolicy
+from coding_agent.skills import SkillLibrary
 from coding_agent.tools.filesystem import RepositoryToolbox
 from coding_agent.tools.git import GitToolbox
+from coding_agent.tools.host import check_commands, system_info
 from coding_agent.tools.mcp_client import MCPToolManager
 from coding_agent.tools.models import ToolParameter
 from coding_agent.tools.registry import ToolRegistry
@@ -181,6 +184,42 @@ def create_coding_tools(
     def git_diff() -> str:
         return git_tools.diff() or "(no unstaged or staged differences)"
 
+    def git_log(max_count: int = 10) -> str:
+        return git_tools.log(max_count=max_count) or "(no commits found)"
+
+    def git_branches() -> str:
+        return git_tools.branches() or "(no local branches found)"
+
+    registry.register(
+        "system_info", system_info, "Report host OS, architecture, agent Python and terminal shell."
+    )
+    registry.register(
+        "check_commands",
+        check_commands,
+        "Check executable availability without running commands.",
+        [ToolParameter("commands", "Space-separated names, e.g. git python3 pwsh", "string")],
+    )
+    registry.register(
+        "find_files",
+        toolbox.find_files,
+        "Recursively find repository files by case-sensitive filename glob.",
+        [
+            ToolParameter("pattern", "Filename only, e.g. *.py or Dockerfile", "string"),
+            ToolParameter(
+                "limit", "Maximum matches (1-200)", "integer", required=False, default=50
+            ),
+        ],
+    )
+    registry.register(
+        "read_lines",
+        toolbox.read_lines,
+        "Read up to 200 numbered lines of a repository file.",
+        [
+            ToolParameter("path", "Repository-relative file path", "string"),
+            ToolParameter("start", "First line (1-based)", "integer"),
+            ToolParameter("end", "Last line (inclusive)", "integer"),
+        ],
+    )
     registry.register(
         "read_file",
         read_file,
@@ -248,6 +287,26 @@ def create_coding_tools(
         "Show staged and unstaged git diffs for the repository.",
         [],
     )
+    registry.register(
+        "git_log",
+        git_log,
+        "Show recent commit summaries from the repository's local Git history.",
+        [
+            ToolParameter(
+                "max_count",
+                "Maximum commits to show (1-50)",
+                "integer",
+                required=False,
+                default=10,
+            )
+        ],
+    )
+    registry.register(
+        "git_branches",
+        git_branches,
+        "List local Git branches and mark the current branch.",
+        [],
+    )
     if allow_write:
 
         def write_file(path: str, content: str) -> str:
@@ -279,13 +338,38 @@ def create_coding_tools(
                 f"error:\n{result['error']}"
             )
 
+        def run_powershell(command: str) -> str:
+            result = terminal.run_powershell(command)
+            return (
+                f"exit_code={result['exit_code']}\n"
+                f"stdout:\n{result['stdout']}\n"
+                f"stderr:\n{result['stderr']}\n"
+                f"error:\n{result['error']}"
+            )
+
         registry.register(
             "run_terminal",
             run_terminal,
-            "Run a non-destructive shell command in the repository root with a timeout.",
+            "Run a host-shell command in the repository root with a timeout and safety checks.",
             [
                 ToolParameter(
-                    "command", "Shell command (no pipes, redirects, or env expansion)", "string"
+                    "command",
+                    "One shell command (no chaining, pipes, redirects, or env expansion)",
+                    "string",
+                )
+            ],
+        )
+        registry.register(
+            "run_powershell",
+            run_powershell,
+            "Run one PowerShell command using pwsh (or Windows PowerShell on Windows) "
+            "with a timeout and safety checks.",
+            [
+                ToolParameter(
+                    "command",
+                    "One PowerShell command (no chaining, pipes, redirects, or "
+                    "environment expansion)",
+                    "string",
                 )
             ],
         )
@@ -535,6 +619,38 @@ def _format_score(score: float | None) -> str:
     return f"{score:.3f}" if score is not None else "—"
 
 
+@app.command("review")
+def review_command(
+    repo: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)] = Path("."),
+    base: Annotated[
+        str,
+        typer.Option("--base", help="Commit or branch to compare with the working tree."),
+    ] = "HEAD",
+    provider: Annotated[str | None, typer.Option("--provider")] = None,
+    model: Annotated[str | None, typer.Option("--model")] = None,
+) -> None:
+    """Review tracked working-tree changes without modifying the repository."""
+    load_dotenv()
+    repo = repo.resolve()
+    try:
+        diff = GitToolbox(repo).diff(base=base)
+        if not diff.strip():
+            typer.echo("No tracked changes to review.")
+            return
+        settings = _settings()
+        bounded_diff = SecurityPolicy(
+            repo,
+            max_output_bytes=settings.terminal_max_output_bytes,
+        ).clip_output(diff)
+        llm_client = CachedLLMClient(
+            create_llm_client(provider or settings.llm_provider, model or settings.llm_model)
+        )
+        typer.echo(review_diff(llm_client, bounded_diff))
+    except Exception as error:
+        typer.echo(f"Unable to review changes: {error}", err=True)
+        raise typer.Exit(code=1) from error
+
+
 @app.command("find-definition")
 def find_definition_command(
     symbol: str,
@@ -602,7 +718,7 @@ def chat(
         bool,
         typer.Option(
             "--allow-terminal",
-            help="Enable run_terminal and run_tests (commands are policy-gated).",
+            help="Enable run_terminal, run_powershell, and run_tests.",
         ),
     ] = False,
 ) -> None:
@@ -618,6 +734,7 @@ def chat(
         db_client = _make_db_client(db_path, embedder.embedding_dimension)
         retriever = _make_searcher(repo, embedder, db_client)
         navigation = _make_navigation_index(repo)
+        skills = SkillLibrary(repo)
         tools = create_coding_tools(
             repo,
             retriever,
@@ -643,7 +760,9 @@ def chat(
             )
         if allow_terminal:
             system_prompt += (
-                "\nYou may run tests with run_tests or bounded shell commands with run_terminal."
+                "\nYou may run tests with run_tests, host-shell commands with run_terminal, "
+                "or PowerShell commands with run_powershell. Follow the tool's command "
+                "restrictions."
             )
         if multi_agent:
             research_tools = create_coding_tools(repo, retriever, navigation)
@@ -656,6 +775,7 @@ def chat(
                     max_steps=8,
                     retriever=retriever,
                     planner=SimplePlanner(),
+                    skills=skills,
                 )
                 return LangGraphAgent(researcher_executor)
 
@@ -665,6 +785,7 @@ def chat(
                 prompt_builder=PromptBuilder(SYNTHESIS_PROMPT),
                 conversation_manager=conversation_manager,
                 planner=SimplePlanner(),
+                skills=skills,
             )
             researcher = create_researcher()
             synthesizer = LangGraphAgent(synthesizer_executor)
@@ -682,6 +803,7 @@ def chat(
                 conversation_manager=conversation_manager,
                 retriever=retriever,
                 planner=SimplePlanner(),
+                skills=skills,
             )
             runner = LangGraphAgent(executor)
     except Exception as error:
@@ -702,6 +824,11 @@ def chat(
             break
         if not goal.strip():
             continue
+
+        selected_skills = skills.select(goal)
+        if selected_skills:
+            skill_names = ", ".join(skill.name for skill in selected_skills)
+            typer.echo(f"Using repository skill(s): {skill_names}")
 
         streamed_output = False
 
